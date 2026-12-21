@@ -243,7 +243,7 @@ func (c *PwnedClient) Check(ctx context.Context, password string) (bool, error) 
 	}
 
 	box := c.doCheck(ctx, prefix)
-	defer box.Release()
+	defer c.release(box)
 
 	res, err := box.Value()
 	if err != nil {
@@ -283,8 +283,9 @@ func (c *PwnedClient) doCheck(ctx context.Context, prefix []byte) *refcountBox[f
 					Suffixes: *suffixes,
 				}, prefix)
 			}),
+			// OnRelease runs with c.lock held, see release().
 			OnRelease: func() {
-				c.releaseRequest(prefixString)
+				delete(c.requests, prefixString)
 
 				bufferPool.Put(buffer)
 				suffixesPool.Put(suffixes)
@@ -299,11 +300,12 @@ func (c *PwnedClient) doCheck(ctx context.Context, prefix []byte) *refcountBox[f
 	return box
 }
 
-func (c *PwnedClient) releaseRequest(prefix string) {
+// release drops a reference to box. It holds c.lock so that a box whose
+// reference count reaches 0 is removed from c.requests before doCheck can
+// acquire it again, and its pooled buffers are never shared with a new owner.
+func (c *PwnedClient) release(box *refcountBox[func() (*http.Response, error)]) {
 	c.lock.Lock()
 	defer c.lock.Unlock()
 
-	if c.requests != nil {
-		delete(c.requests, prefix)
-	}
+	box.Release()
 }

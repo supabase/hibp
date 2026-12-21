@@ -478,3 +478,40 @@ func TestEndToEnd(t *testing.T) {
 		t.Errorf("Expected result to be true, but was false")
 	}
 }
+
+func TestConcurrentChecksSharePrefixSafely(t *testing.T) {
+	// Every body lists one suffix for the shared prefix; a box reused after its
+	// buffers went back to the pool would hand out another request's data.
+	pwnedClient := PwnedClient{
+		HTTP: &testHTTPClient{
+			Fn: func(r *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Status:     "200 OK",
+					Request:    r,
+					Body:       io.NopCloser(bytes.NewReader([]byte("214943DAAD1D64C102FAEC29DE4AFE9DA3D:1\r\n"))),
+				}, nil
+			},
+		},
+	}
+
+	var wg sync.WaitGroup
+	for g := 0; g < 32; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 2000; i++ {
+				pwned, err := pwnedClient.Check(context.Background(), "password1")
+				if err != nil || !pwned {
+					t.Errorf("Check() = %v, %v; want true, nil", pwned, err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	if n := len(pwnedClient.requests); n != 0 {
+		t.Errorf("%d in-flight requests left over", n)
+	}
+}
